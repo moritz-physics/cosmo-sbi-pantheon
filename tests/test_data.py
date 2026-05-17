@@ -13,7 +13,7 @@ from cosmo_sbi.data import load_pantheon
 from cosmo_sbi.utils import DATA_DIR
 
 DATA_FILES = [
-    DATA_DIR / "Pantheon+SH0ES.dat",
+    DATA_DIR / "PantheonData.txt",
     DATA_DIR / "Pantheon+SH0ES_STAT+SYS.cov",
 ]
 

@@ -46,21 +46,30 @@ def simulate(
     mu_obs_sim : tensor (n_sim, N)
         Simulated distance-modulus vectors.
     """
-    # TODO(claude-code): implement.
-    # Steps:
-    #   1. Unpack theta columns; build w0=None for LCDM, theta[:,3] for wCDM.
-    #   2. Call luminosity_distance(...) -> (n_sim, N) in Gpc.
-    #   3. distance_modulus(...) -> (n_sim, N) in mag.
-    #   4. If add_noise:
-    #        eps_white = torch.randn(n_sim, N)
-    #        eps = eps_white @ cov_chol.T      # broadcast-safe correlated noise
-    #        mu_obs_sim = mu_model + eps
-    #      else:
-    #        mu_obs_sim = mu_model
-    #   5. Return mu_obs_sim.
-    # Care: torch.randn must respect the global seed; do not seed inside this
-    # function — the caller controls reproducibility.
-    raise NotImplementedError("see TODO in simulator.simulate")
+    # 1. Unpack parameter columns; w0 is None for LCDM.
+    Omega_m = theta[:, 0]
+    Omega_L = theta[:, 1]
+    H0 = theta[:, 2]
+    if model == "lcdm":
+        w0 = None
+    elif model == "wcdm":
+        w0 = theta[:, 3]
+    else:
+        raise ValueError(f"unknown model {model!r}; expected 'lcdm' or 'wcdm'")
+
+    # 2.-3. Forward map: theta -> d_L (Gpc) -> distance modulus (mag).
+    d_L = luminosity_distance(z_obs, Omega_m, Omega_L, H0, w0)  # (n_sim, N)
+    mu_model = distance_modulus(d_L)  # (n_sim, N)
+
+    if not add_noise:
+        return mu_model
+
+    # 4. Correlated Gaussian noise with covariance C = L L.T.
+    #    Caller owns the seed; do not seed here.
+    n_sim, n = mu_model.shape
+    eps_white = torch.randn(n_sim, n, dtype=mu_model.dtype, device=mu_model.device)
+    eps = eps_white @ cov_chol.T
+    return mu_model + eps
 
 
 def make_sbi_simulator(z_obs: torch.Tensor, cov_chol: torch.Tensor, model: str):

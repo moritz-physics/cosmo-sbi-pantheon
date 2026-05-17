@@ -19,7 +19,7 @@ import torch
 
 from .utils import DATA_DIR
 
-CATALOG_FILENAME = "Pantheon+SH0ES.dat"
+CATALOG_FILENAME = "PantheonData.txt"
 COVARIANCE_FILENAME = "Pantheon+SH0ES_STAT+SYS.cov"
 
 
@@ -71,21 +71,61 @@ def load_pantheon(data_dir: Path = DATA_DIR) -> PantheonData:
     FileNotFoundError
         If either file is missing. Points the user at ``data/README.md``.
     """
-    # TODO(claude-code): implement.
-    # Steps:
-    #   1. Read catalog with pd.read_csv(..., sep=r"\s+") and pull out
-    #      z, mu, mu_err_diag from columns 'zHD', 'MU_SH0ES',
-    #      'MU_SH0ES_ERR_DIAG'.
-    #   2. Read covariance: first line is N, then N*N floats one per
-    #      line. Reshape to (N, N). Verify symmetric to numerical
-    #      tolerance and PSD (eigvalsh > 0 to a small tol). Raise
-    #      loudly otherwise — no silent fixups.
-    #   3. Compute torch.linalg.cholesky(cov) once, cache.
-    #   4. Convert to torch float32 (or float64 if numerics demand —
-    #      profile). Return PantheonData.
-    # Raise FileNotFoundError with a message pointing at data/README.md
-    # if either file is absent.
-    raise NotImplementedError("see TODO in data.load_pantheon")
+    catalog_path = data_dir / CATALOG_FILENAME
+    cov_path = data_dir / COVARIANCE_FILENAME
+
+    if not catalog_path.exists():
+        raise FileNotFoundError(
+            f"Pantheon+ catalog not found at {catalog_path}. "
+            f"See data/README.md for download instructions."
+        )
+    if not cov_path.exists():
+        raise FileNotFoundError(
+            f"Pantheon+ covariance not found at {cov_path}. "
+            f"See data/README.md for download instructions."
+        )
+
+    # 1. Catalog: whitespace-delimited, header row first.
+    df = pd.read_csv(catalog_path, sep=r"\s+")
+    z = torch.tensor(df["zHD"].to_numpy(), dtype=torch.float32)
+    mu = torch.tensor(df["MU_SH0ES"].to_numpy(), dtype=torch.float32)
+    mu_err_diag = torch.tensor(
+        df["MU_SH0ES_ERR_DIAG"].to_numpy(), dtype=torch.float32
+    )
+
+    # 2. Covariance: first line is N, then N*N floats one per line,
+    #    row-major. Expected wall-clock: a few seconds for N=1701.
+    with cov_path.open() as fh:
+        n_cov = int(fh.readline())
+    flat = np.loadtxt(cov_path, skiprows=1)
+    if flat.size != n_cov * n_cov:
+        raise ValueError(
+            f"Covariance file {cov_path} declares N={n_cov} but contains "
+            f"{flat.size} entries (expected {n_cov * n_cov})."
+        )
+    cov = torch.tensor(flat.reshape(n_cov, n_cov), dtype=torch.float32)
+
+    # Validation — raise loudly, no silent fixups.
+    if n_cov != z.shape[0]:
+        raise ValueError(
+            f"Covariance dimension N={n_cov} does not match catalog "
+            f"length {z.shape[0]}."
+        )
+    asym = (cov - cov.T).abs().max()
+    assert asym < 1e-6, f"Covariance not symmetric: max|C - C.T| = {asym:.2e}"
+
+    # 3. Cholesky factor — its success IS the PSD check.
+    try:
+        cov_chol = torch.linalg.cholesky(cov)
+    except torch.linalg.LinAlgError as exc:
+        raise torch.linalg.LinAlgError(
+            f"Covariance matrix from {cov_path} is not positive-definite: "
+            f"Cholesky factorisation failed ({exc})."
+        ) from exc
+
+    return PantheonData(
+        z=z, mu=mu, mu_err_diag=mu_err_diag, cov=cov, cov_chol=cov_chol
+    )
 
 
 def gaussian_log_likelihood(
@@ -116,11 +156,24 @@ def gaussian_log_likelihood(
         is constant in theta and may be dropped for posterior sampling;
         we keep it for evidence calculations).
     """
-    # TODO(claude-code): implement.
-    # Steps:
-    #   1. r = mu_obs - mu_model (broadcasts over leading dims).
-    #   2. Solve L y = r via torch.linalg.solve_triangular; r.T C_inv r
-    #      = y.T y, sum over the last axis.
-    #   3. The log-det term: 2 * sum(log(diag(L))). Constant in theta;
-    #      include for evidence consistency.
-    raise NotImplementedError("see TODO in data.gaussian_log_likelihood")
+    import math
+
+    # 1. Residual; broadcasts over any leading dims of mu_model.
+    r = mu_obs - mu_model  # (..., N)
+    n = r.shape[-1]
+    lead = r.shape[:-1]
+
+    # 2. Solve L y = r per row. solve_triangular wants a 2-D RHS.
+    flat = r.reshape(-1, n)  # (M, N)
+    y = torch.linalg.solve_triangular(
+        cov_chol, flat.transpose(-1, -2), upper=False
+    ).transpose(-1, -2)  # (M, N); r.T C_inv r == sum(y**2)
+
+    quad = (y**2).sum(-1)  # (M,)
+
+    # 3. Constant terms: log|C|^(1/2) = sum log(diag L); Gaussian norm.
+    log_det_half = cov_chol.diagonal().log().sum()
+    const = 0.5 * n * math.log(2.0 * math.pi)
+
+    log_L = -0.5 * quad - log_det_half - const  # (M,)
+    return log_L.reshape(lead)

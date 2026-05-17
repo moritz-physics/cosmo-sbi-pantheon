@@ -39,11 +39,20 @@ def plot_hubble_diagram(
     save_path : Path or None
         If provided, save the figure here.
     """
-    # TODO(claude-code): implement.
-    # errorbar(z, mu, yerr=mu_err, fmt='.', ms=2, alpha=0.5);
-    # xlabel 'Redshift z'; ylabel 'Distance modulus mu';
-    # log-scale x; title 'Pantheon+ Hubble diagram'.
-    raise NotImplementedError
+    z = _to_numpy(z)
+    mu = _to_numpy(mu)
+    mu_err = _to_numpy(mu_err)
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.errorbar(z, mu, yerr=mu_err, fmt=".", ms=2, alpha=0.5)
+    ax.set_xscale("log")
+    ax.set_xlabel("Redshift z")
+    ax.set_ylabel("Distance modulus μ")
+    ax.set_title("Pantheon+")
+
+    if save_path is not None:
+        fig.savefig(save_path)
+    return fig
 
 
 def plot_corner_overlay(

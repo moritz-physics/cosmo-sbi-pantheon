@@ -13,7 +13,7 @@ sampling caps the work off.
 
 Owner: physics/AI master's student at LMU Munich, exchange at
 University of Melbourne. The project demonstrates research-grade ML
-applied to a real physics dataset and serves the MCML PhD trajectory.
+applied to a real physics dataset.
 Prioritize correctness, clarity, and pedagogical value over raw speed.
 
 ## Background context (from prior work, two years old)
