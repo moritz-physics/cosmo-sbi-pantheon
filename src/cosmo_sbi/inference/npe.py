@@ -19,10 +19,13 @@ NSF only if MAF underperforms in calibration.
 from __future__ import annotations
 
 import pickle
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
+import torch.nn as nn
+
+from ..utils import set_seed
 
 
 @dataclass
@@ -48,6 +51,10 @@ class NPEEnsemble:
     n_sims: int
     flow_kind: str
     seeds: list[int]
+    # Per-member sbi training summaries (training_loss / validation_loss
+    # curves), one dict per posterior. Optional with a default so that
+    # pickles written before this field was added still load cleanly.
+    summaries: list[Any] = field(default_factory=list)
 
 
 def train_npe(
@@ -57,6 +64,8 @@ def train_npe(
     flow_kind: str = "maf",
     num_transforms: int = 5,
     hidden_features: int = 50,
+    embedding_hidden: int = 256,
+    embedding_out: int = 64,
     seed: int = 0,
 ):
     """Train a single NPE flow.
@@ -75,28 +84,70 @@ def train_npe(
     hidden_features : int
     seed : int
 
+    embedding_hidden, embedding_out : int
+        Width of the two hidden layers of the embedding network that
+        compresses x before the flow.
+
     Returns
     -------
     posterior : sbi Posterior object
         Supports .sample(n, x=x_o), .log_prob(theta, x=x_o), etc.
+    summary : dict
+        sbi training summary (training_loss / validation_loss curves).
+        Empty dict if the summary attribute is unavailable.
     """
-    # TODO(claude-code): implement.
-    # Steps:
-    #   1. utils.set_seed(seed).
-    #   2. from sbi.inference import SNPE
-    #      from sbi.utils import posterior_nn
-    #   3. density_estimator = posterior_nn(model=flow_kind,
-    #         hidden_features=hidden_features, num_transforms=num_transforms)
-    #   4. inference = SNPE(prior=prior, density_estimator=density_estimator)
-    #   5. theta = prior.sample((n_sims,))
-    #      x = simulator(theta)
-    #      inference.append_simulations(theta, x)
-    #   6. density_estimator = inference.train()
-    #   7. posterior = inference.build_posterior(density_estimator)
-    #   8. return posterior.
-    # Note: sbi's API has had small renames across versions. Pin sbi>=0.23
-    # in pyproject.toml and treat its docs as the source of truth.
-    raise NotImplementedError("see TODO in npe.train_npe")
+    # sbi 0.26.1 API path: posterior_nn(embedding_net=...) accepts the
+    # embedding network directly; SNPE consumes the returned builder.
+    from sbi.inference import SNPE
+    from sbi.neural_nets import posterior_nn
+
+    set_seed(seed)
+
+    # Draw the training set first so x_dim can be inferred at runtime
+    # (the observation dimension is never hardcoded here).
+    theta = prior.sample((n_sims,))
+    x = simulator(theta)  # (n_sims, x_dim)
+    x_dim = x.shape[-1]
+
+    # Embedding network: compress a high-dimensional observation to a
+    # low-dimensional summary before the conditional flow sees it. For an
+    # already-low-dimensional input (e.g. a binned summary) the embedding
+    # is counterproductive — a ReLU re-expansion that washes out the weak
+    # curvature signal — so the flow conditions on the summary directly.
+    if x_dim > embedding_out:
+        embedding_net = nn.Sequential(
+            nn.Linear(x_dim, embedding_hidden),
+            nn.ReLU(),
+            nn.Linear(embedding_hidden, embedding_out),
+            nn.ReLU(),
+        )
+        print(f"  Embedding net: {x_dim} → {embedding_hidden} → {embedding_out}")
+    else:
+        embedding_net = nn.Identity()
+        print(f"  No embedding (x_dim={x_dim} <= embedding_out={embedding_out}); "
+              f"flow conditions directly on summary.")
+
+    density_estimator_fn = posterior_nn(
+        model=flow_kind,
+        embedding_net=embedding_net,
+        hidden_features=hidden_features,
+        num_transforms=num_transforms,
+    )
+
+    inference = SNPE(prior=prior, density_estimator=density_estimator_fn)
+    inference.append_simulations(theta, x)
+    density_estimator = inference.train()
+    posterior = inference.build_posterior(density_estimator)
+
+    # Loss curves live on inference._summary in sbi 0.26.1.
+    try:
+        summary = dict(inference._summary)
+    except AttributeError as exc:
+        print(f"WARNING: sbi training summary unavailable ({exc}); "
+              f"returning empty summary.")
+        summary = {}
+
+    return posterior, summary
 
 
 def train_npe_ensemble(
@@ -123,9 +174,32 @@ def train_npe_ensemble(
     -------
     NPEEnsemble
     """
-    # TODO(claude-code): loop train_npe with seeds [base_seed,
-    # base_seed+1, ..., base_seed+K-1] and collect into NPEEnsemble.
-    raise NotImplementedError("see TODO in npe.train_npe_ensemble")
+    posteriors: list[Any] = []
+    summaries: list[Any] = []
+    seeds: list[int] = []
+    for i in range(k):
+        print(f"Training member {i + 1}/{k}...")
+        seed = base_seed + i
+        posterior, summary = train_npe(
+            simulator,
+            prior,
+            n_sims=n_sims,
+            flow_kind=flow_kind,
+            seed=seed,
+            **kwargs,
+        )
+        posteriors.append(posterior)
+        summaries.append(summary)
+        seeds.append(seed)
+
+    return NPEEnsemble(
+        posteriors=posteriors,
+        model=model,
+        n_sims=n_sims,
+        flow_kind=flow_kind,
+        seeds=seeds,
+        summaries=summaries,
+    )
 
 
 def sample_ensemble(
@@ -143,9 +217,13 @@ def sample_ensemble(
         ensemble posterior. The per-member tensor lets us quantify
         member-to-member disagreement (epistemic uncertainty).
     """
-    # TODO(claude-code): for each posterior in ensemble.posteriors,
-    # call .sample((n_per_member,), x=x_obs). Stack and concatenate.
-    raise NotImplementedError("see TODO in npe.sample_ensemble")
+    per_member_list = [
+        posterior.sample((n_per_member,), x=x_obs)
+        for posterior in ensemble.posteriors
+    ]
+    per_member = torch.stack(per_member_list, dim=0)  # (K, n_per_member, D)
+    pooled = per_member.reshape(-1, per_member.shape[-1])  # (K*n_per_member, D)
+    return per_member, pooled
 
 
 def save_ensemble(ensemble: NPEEnsemble, path) -> None:

@@ -19,7 +19,7 @@ def test_train_npe_smoke():
     chol = 0.1 * torch.eye(n_z)
     sim = make_sbi_simulator(z, chol, "lcdm")
     prior = prior_lcdm()
-    posterior = train_npe(
+    posterior, _ = train_npe(
         sim,
         prior,
         n_sims=500,           # tiny for speed

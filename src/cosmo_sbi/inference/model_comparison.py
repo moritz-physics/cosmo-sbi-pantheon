@@ -22,8 +22,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import dynesty
 import numpy as np
 import torch
+
+from ..cosmology import distance_modulus, luminosity_distance
+from ..data import gaussian_log_likelihood
+from ..priors import (
+    PRIOR_HIGH_LCDM,
+    PRIOR_HIGH_WCDM,
+    PRIOR_LOW_LCDM,
+    PRIOR_LOW_WCDM,
+)
 
 
 @dataclass
@@ -60,20 +70,57 @@ def compute_evidence(
     -------
     EvidenceResult
     """
-    # TODO(claude-code): implement.
-    # Steps:
-    #   1. Define prior_transform(u) mapping the unit cube [0,1]^D to
-    #      the prior box (using priors.PRIOR_LOW_*, PRIOR_HIGH_*).
-    #   2. Define log_likelihood(theta) using cosmology.luminosity_distance
-    #      and data.gaussian_log_likelihood (INCLUDING the log-det term;
-    #      evidence requires the full normalization).
-    #   3. sampler = dynesty.NestedSampler(loglike, prior_transform,
-    #         ndim=D, nlive=n_live, rstate=np.random.default_rng(seed))
-    #      sampler.run_nested()
-    #   4. res = sampler.results; logz = res.logz[-1]; logz_err = res.logzerr[-1].
-    #   5. samples = res.samples; weights = np.exp(res.logwt - res.logz[-1]).
-    #   6. Return EvidenceResult.
-    raise NotImplementedError("see TODO in model_comparison.compute_evidence")
+    if model == "lcdm":
+        low, high = PRIOR_LOW_LCDM.numpy(), PRIOR_HIGH_LCDM.numpy()
+    elif model == "wcdm":
+        low, high = PRIOR_LOW_WCDM.numpy(), PRIOR_HIGH_WCDM.numpy()
+    else:
+        raise ValueError(f"unknown model {model!r}; expected 'lcdm' or 'wcdm'")
+    D = len(low)
+    span = high - low
+
+    def prior_transform(u: np.ndarray) -> np.ndarray:
+        """Map the unit cube [0,1]^D onto the uniform prior box."""
+        return low + u * span
+
+    def log_likelihood(theta: np.ndarray) -> float:
+        """Analytic Gaussian log-likelihood at one theta.
+
+        Includes the log-det and 2*pi constants — the evidence needs the
+        fully normalised likelihood.
+        """
+        tt = torch.tensor(theta, dtype=torch.float32)
+        Omega_m, Omega_L, H0 = tt[0:1], tt[1:2], tt[2:3]
+        w0 = tt[3:4] if model == "wcdm" else None
+        d_L = luminosity_distance(z_obs, Omega_m, Omega_L, H0, w0)
+        mu_model = distance_modulus(d_L)  # (1, N)
+        ll = gaussian_log_likelihood(mu_model, mu_obs, cov_chol)
+        return float(ll.reshape(-1)[0])
+
+    sampler = dynesty.NestedSampler(
+        log_likelihood,
+        prior_transform,
+        ndim=D,
+        nlive=n_live,
+        rstate=np.random.default_rng(seed),
+    )
+    sampler.run_nested(print_progress=False)
+    res = sampler.results
+
+    log_z = float(res.logz[-1])
+    log_z_err = float(res.logzerr[-1])
+    # Importance weights, normalised so they sum to 1.
+    weights = np.exp(res.logwt - res.logz[-1])
+    weights = weights / weights.sum()
+
+    return EvidenceResult(
+        log_z=log_z,
+        log_z_err=log_z_err,
+        samples=np.asarray(res.samples),
+        weights=weights,
+        model=model,
+        n_live=n_live,
+    )
 
 
 def log_bayes_factor(ev_wcdm: EvidenceResult, ev_lcdm: EvidenceResult) -> tuple[float, float]:

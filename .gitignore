@@ -29,6 +29,9 @@ results/*
 # Notebook checkpoints
 .ipynb_checkpoints/
 
+# sbi training logs (regenerable)
+sbi-logs/
+
 # IDE
 .vscode/
 .idea/

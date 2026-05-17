@@ -72,7 +72,12 @@ def simulate(
     return mu_model + eps
 
 
-def make_sbi_simulator(z_obs: torch.Tensor, cov_chol: torch.Tensor, model: str):
+def make_sbi_simulator(
+    z_obs: torch.Tensor,
+    cov_chol: torch.Tensor,
+    model: str,
+    summary_fn=None,
+):
     """Return a one-argument simulator suitable for sbi's training loop.
 
     sbi expects a callable theta -> x; this wraps :func:`simulate` so
@@ -81,14 +86,22 @@ def make_sbi_simulator(z_obs: torch.Tensor, cov_chol: torch.Tensor, model: str):
     Parameters
     ----------
     z_obs, cov_chol, model : see :func:`simulate`.
+    summary_fn : Callable[[torch.Tensor], torch.Tensor] or None
+        Optional summary statistic applied to the simulated observation
+        before it is returned (e.g. a binned Hubble diagram). If None,
+        the raw length-N observation is returned unchanged.
 
     Returns
     -------
     sim : Callable[[torch.Tensor], torch.Tensor]
-        Maps theta of shape (n_sim, D) to x of shape (n_sim, N).
+        Maps theta of shape (n_sim, D) to x of shape (n_sim, N), or
+        (n_sim, n_summary) when ``summary_fn`` is given.
     """
 
     def sim(theta: torch.Tensor) -> torch.Tensor:
-        return simulate(theta, z_obs=z_obs, cov_chol=cov_chol, model=model, add_noise=True)
+        x = simulate(theta, z_obs=z_obs, cov_chol=cov_chol, model=model, add_noise=True)
+        if summary_fn is not None:
+            x = summary_fn(x)
+        return x
 
     return sim
