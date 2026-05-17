@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Environments
+.venv/
+venv/
+.env
+
+# uv
+# uv.lock IS committed (it is the lockfile, not a cache)
+
+# Data — large, downloaded separately, see data/README.md
+data/*
+!data/README.md
+
+# Results — regenerable artefacts
+results/*
+!results/README.md
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
