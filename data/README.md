@@ -7,11 +7,13 @@ below must be downloaded once and placed here for any script to run.
 
 1. **Supernova catalog** (~600 kB, 1701 SNe Ia, 47 columns):
 
-       data/Pantheon+SH0ES.dat
+       data/PantheonData.txt
 
-   Download from the [PantheonPlusSH0ES DataRelease](
-   https://github.com/PantheonPlusSH0ES/DataRelease/tree/main/Pantheon%2B_Data/4_DISTANCES_AND_COVAR).
-   Whitespace-delimited, header row starts the file.
+   Download `Pantheon+SH0ES.dat` from the [PantheonPlusSH0ES DataRelease](
+   https://github.com/PantheonPlusSH0ES/DataRelease/tree/main/Pantheon%2B_Data/4_DISTANCES_AND_COVAR)
+   and save it here as `PantheonData.txt` — the filename the loader in
+   `src/cosmo_sbi/data.py` expects. Whitespace-delimited, header row
+   starts the file.
 
    Key columns we use:
    - `zHD` — Hubble-diagram redshift (peculiar-velocity-corrected)

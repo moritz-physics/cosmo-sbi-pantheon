@@ -87,9 +87,11 @@ package, single-round and amortized, as a deep ensemble of K = 5 flows with
 independent seeds; the spread between members estimates the flow's epistemic
 uncertainty. The 1701-dimensional observation is first compressed to a
 29-bin inverse-variance-weighted Hubble diagram — a raw 1701-dim conditioning
-input is unlearnable at a 10⁴ simulation budget. At 29 dimensions the flow
-conditions on the summary directly; a learned embedding network, appropriate
-for high-dimensional inputs, is actively harmful here and is disabled.
+input is unlearnable at a 10⁴ simulation budget. A small feed-forward
+embedding network processes the 29-bin summary before it conditions the
+flow; an earlier slope-based diagnostic suggested it was unnecessary at
+this dimensionality, but SBC shows it measurably improves calibration, so
+it is kept on by default (see Finding F7).
 
 ### Validation
 

@@ -61,7 +61,8 @@ def run_mcmc(
         Pantheon+ observation pieces (see :class:`cosmo_sbi.data.PantheonData`).
     model : {"lcdm", "wcdm"}
     n_walkers : int or None
-        Number of walkers. Default ``max(2 * D, 32)``.
+        Number of walkers. Default ``max(4 * D, 32)`` (CLAUDE.md
+        non-negotiable #2: at least 4 walkers per dimension).
     n_steps : int
         Total MCMC steps per walker, including burn-in.
     seed : int

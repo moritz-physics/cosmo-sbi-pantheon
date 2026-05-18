@@ -1,7 +1,7 @@
 """00_data_check.py — load Pantheon+ and produce a Hubble diagram.
 
 Run first to confirm:
-    * The catalog file is at data/Pantheon+SH0ES.dat (1701 rows).
+    * The catalog file is at data/PantheonData.txt (1701 rows).
     * The covariance file is at data/Pantheon+SH0ES_STAT+SYS.cov.
     * The covariance is symmetric and positive-definite.
     * The Cholesky factor caches correctly.

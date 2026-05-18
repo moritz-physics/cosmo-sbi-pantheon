@@ -5,8 +5,15 @@ SBC (Talts et al. 2018) and a coverage test (Hermans et al. 2021) are
 run on a single ensemble member per model — per-member diagnostics are
 more interpretable than pooled ones.
 
+The script also runs the embedding-network ablation (README finding F7):
+for each model it retrains a single flow *without* the embedding network
+on the same simulation budget and seed as the saved ensemble, then
+re-runs SBC. The paired figures `04_sbc_{model}.png` (with embedding) and
+`04_sbc_{model}_no_embedding.png` (without) back F7 directly.
+
 Outputs, per model:
     results/04_sbc_{model}.png
+    results/04_sbc_{model}_no_embedding.png
     results/04_coverage_{model}.png
     results/04_calibration_summary_{model}.png
 """
@@ -20,7 +27,7 @@ import numpy as np
 
 from cosmo_sbi.data import load_pantheon
 from cosmo_sbi.inference.diagnostics import run_coverage, run_sbc, sbc_ks
-from cosmo_sbi.inference.npe import load_ensemble
+from cosmo_sbi.inference.npe import load_ensemble, train_npe
 from cosmo_sbi.priors import (
     PARAM_NAMES_LCDM,
     PARAM_NAMES_WCDM,
@@ -35,6 +42,11 @@ SBC_N_SIMS = 500
 SBC_N_POST = 1000
 COV_N_SIMS = 300
 N_BINS = 20
+# Training budget / seed for the no-embedding ablation. Kept identical to
+# script 03's ensemble member 0 (n_sims=10_000, base_seed=0) so the
+# with/without-embedding SBC comparison in F7 is apples-to-apples.
+ABLATION_N_SIMS = 10_000
+ABLATION_SEED = 0
 
 
 def _plot_sbc(sbc, names, model, path):
@@ -124,6 +136,26 @@ def _plot_calibration_summary(sbc, nominal, empirical, names, model, path):
     plt.close(fig)
 
 
+def _embedding_ablation(model, prior, names, sim, path):
+    """Retrain a single flow WITHOUT the embedding net and re-run SBC.
+
+    Backs README finding F7. Trains on the same budget/seed as the saved
+    ensemble's member 0 (which uses the embedding), so the only
+    difference between `04_sbc_{model}.png` and this figure is the
+    embedding network. Returns the per-parameter SBC KS table.
+    """
+    print(f"Embedding ablation: retraining {model} WITHOUT embedding "
+          f"(n_sims={ABLATION_N_SIMS}, seed={ABLATION_SEED}) ...")
+    posterior, _ = train_npe(
+        sim, prior, n_sims=ABLATION_N_SIMS, flow_kind="maf",
+        use_embedding=False, seed=ABLATION_SEED,
+    )
+    sbc = run_sbc(posterior, prior, sim, n_sims=SBC_N_SIMS,
+                  n_posterior_samples=SBC_N_POST, seed=0, param_names=names)
+    _plot_sbc(sbc, names, f"{model} (no embedding)", path)
+    return sbc_ks(sbc.ranks, sbc.n_posterior_samples)
+
+
 def main() -> None:
     set_seed(0)
     data = load_pantheon()
@@ -162,8 +194,19 @@ def main() -> None:
         n_pass = sum(1 for _, p, _ in table if p > 0.05)
         verdict = ("CALIBRATED" if n_pass == len(names)
                    else f"{n_pass}/{len(names)} parameters pass SBC")
+
+        # F7: embedding-network ablation — retrain without the embedding.
+        ablation_table = _embedding_ablation(
+            model, prior, names, sim,
+            RESULTS_DIR / f"04_sbc_{model}_no_embedding.png",
+        )
+        n_pass_noemb = sum(1 for _, p, _ in ablation_table if p > 0.05)
+
         print(f"  wall-clock: {time.perf_counter() - t0:.1f} s")
         print(f"  VERDICT ({model}): {verdict}")
+        print(f"  F7 ablation ({model}): with embedding "
+              f"{n_pass}/{len(names)} pass SBC, without embedding "
+              f"{n_pass_noemb}/{len(names)} pass SBC")
 
     print(f"\nAll outputs written to {RESULTS_DIR}")
 
