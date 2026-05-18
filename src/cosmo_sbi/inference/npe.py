@@ -66,6 +66,7 @@ def train_npe(
     hidden_features: int = 50,
     embedding_hidden: int = 256,
     embedding_out: int = 64,
+    use_embedding: bool = True,
     seed: int = 0,
 ):
     """Train a single NPE flow.
@@ -85,8 +86,14 @@ def train_npe(
     seed : int
 
     embedding_hidden, embedding_out : int
-        Width of the two hidden layers of the embedding network that
-        compresses x before the flow.
+        Hidden and output widths of the embedding network applied to x
+        before the flow.
+    use_embedding : bool
+        If True (default) the observation passes through a small
+        feed-forward embedding network before conditioning the flow; if
+        False the flow conditions on the raw input directly. Empirically
+        the embedding improves SBC calibration even for the 29-bin
+        summary, so it is on by default.
 
     Returns
     -------
@@ -109,12 +116,13 @@ def train_npe(
     x = simulator(theta)  # (n_sims, x_dim)
     x_dim = x.shape[-1]
 
-    # Embedding network: compress a high-dimensional observation to a
-    # low-dimensional summary before the conditional flow sees it. For an
-    # already-low-dimensional input (e.g. a binned summary) the embedding
-    # is counterproductive — a ReLU re-expansion that washes out the weak
-    # curvature signal — so the flow conditions on the summary directly.
-    if x_dim > embedding_out:
+    # Embedding network applied to x before the flow. It was first added
+    # to compress a raw 1701-dim observation; for the 29-bin summary an
+    # earlier slope-based diagnostic suggested it was unnecessary, but SBC
+    # — the calibration test that actually matters — shows the embedding
+    # measurably improves calibration. It is therefore kept on by default,
+    # with `use_embedding=False` available for the comparison experiment.
+    if use_embedding:
         embedding_net = nn.Sequential(
             nn.Linear(x_dim, embedding_hidden),
             nn.ReLU(),
@@ -124,8 +132,8 @@ def train_npe(
         print(f"  Embedding net: {x_dim} → {embedding_hidden} → {embedding_out}")
     else:
         embedding_net = nn.Identity()
-        print(f"  No embedding (x_dim={x_dim} <= embedding_out={embedding_out}); "
-              f"flow conditions directly on summary.")
+        print(f"  No embedding; flow conditions directly on the "
+              f"{x_dim}-d input.")
 
     density_estimator_fn = posterior_nn(
         model=flow_kind,

@@ -139,6 +139,14 @@ genuinely broader, slightly shifted posterior than p(θ | full data).
 bare mention" on the Kass–Raftery scale. The supernova data neither demands
 nor excludes w₀ ≠ −1.
 
+**F7.** The embedding network applied to the 29-bin summary measurably
+improves calibration. Retraining without it drops LCDM from 3/3 to 1/3
+parameters passing SBC (KS p falls to 0.006 / 0.036 / 0.052), with clear
+overconfidence spikes in the rank histograms. An earlier parameter-recovery
+*slope* diagnostic had suggested the embedding was unnecessary; SBC — the
+test of calibration rather than identifiability — overruled it. The
+embedding is kept on by default.
+
 ## Limitations and honest caveats
 
 The 29-bin summary uses inverse-variance weights from the diagonal of the
@@ -165,10 +173,12 @@ removes the confound.
 posterior-mean-vs-truth slope below 1 measures how strongly the data
 constrains a parameter — identifiability — not whether the posterior width
 is correct. SBC is insensitive to identifiability and answers the
-calibration question directly.
-
-**Embedding networks are for high-dimensional inputs.** For a low-dimensional
-summary a learned embedding is a counterproductive re-expansion.
+calibration question directly. Two project decisions were initially read off
+the slope and were both wrong; SBC corrected both. The sharpest case is the
+embedding network (F7): the slope diagnostic recommended removing it, SBC
+showed that removing it breaks calibration, and SBC was right. The general
+lesson — pick the diagnostic that measures the quantity you actually care
+about — outlived every specific architecture decision in the project.
 
 **The summary statistic is a first-class modelling decision.** Several
 interventions left the LCDM/wCDM behaviour unchanged because none addressed

@@ -1,17 +1,73 @@
 # cosmo-sbi-pantheon
 
-Simulation-based inference for cosmological parameters from the Pantheon+
-Type Ia supernova compilation. A conditional normalizing flow learns the
-amortized posterior `p(θ | x)` for the LCDM (3-parameter) and wCDM
-(4-parameter) models. Every flow is validated against an emcee MCMC
-reference and checked for calibration with SBC and coverage tests; a
-Bayes-factor model comparison via nested sampling caps the work off.
+Estimating cosmological parameters from supernova data with a neural
+network — and, more importantly, **checking whether that network can be
+trusted.**
 
-The point of the project is not "NPE recovers the cosmology" — MCMC already
-does that, fast. The point is **the calibration check**: in SBI a flow that
-looks plausible can be confidently wrong, and only SBC / coverage tell you
-which. One of the two models here passes; one fails; the project is honest
-about both.
+This project takes the Pantheon+ catalogue of 1701 Type Ia supernovae and
+infers the parameters of two cosmological models (LCDM and wCDM). It does
+the inference three ways — a classical MCMC, a neural network (an
+*amortized normalizing flow*), and a nested-sampling model comparison — and
+then runs formal calibration tests to decide whether the neural network's
+answer is actually reliable. For one model it is; for the other it is not,
+and the project says so plainly.
+
+---
+
+## Background: the ideas, in plain terms
+
+If you are not a statistician, read this section first — the rest of the
+README assumes it.
+
+**The problem.** A supernova's brightness tells us its distance; its
+redshift tells us how fast the universe was expanding when the light left.
+Plotting distance against redshift for many supernovae gives the *Hubble
+diagram*, whose shape is set by a handful of cosmological numbers — how much
+matter the universe contains (`Omega_m`), how much dark energy
+(`Omega_Lambda`), how fast it expands today (`H0`), and optionally how
+"springy" the dark energy is (`w0`). We observe the diagram and want to
+work backwards to those numbers. That backwards step is the *inverse
+problem*.
+
+**The posterior.** The answer to an inverse problem is never a single value
+— it is a *probability distribution* over the parameters, called the
+**posterior**. It says "given the data, the parameter is probably around
+here, with this much uncertainty." Everything in this project is about
+computing posteriors and checking them.
+
+**MCMC — the classical method.** Markov Chain Monte Carlo is a
+well-established algorithm that draws samples from the posterior by taking a
+guided random walk through parameter space. It is slow-ish but, run
+carefully, correct. Here it is our **reference** — the trusted answer the
+neural network is judged against. We use the `emcee` implementation.
+
+**Normalizing flows and NPE — the neural method.** A *normalizing flow* is a
+neural network that represents a probability distribution and can be
+trained to match a target. **Neural Posterior Estimation (NPE)** trains such
+a flow to output the posterior directly: you simulate many (parameters →
+fake data) pairs, show them to the flow, and it learns the parameters →
+posterior mapping. The payoff is *amortization* — once trained, it returns
+the posterior for any new dataset in a single fast pass, with no new MCMC
+run. This is the "SBI" (simulation-based inference) part of the project.
+
+**Why calibration matters.** A trained flow always *produces* a posterior —
+but a wrong one is dangerous, because it looks just as confident as a right
+one. So we test it. The key test is **SBC (Simulation-Based Calibration)**:
+generate data from known parameter values, ask the flow for its posterior,
+and check that the true value lands inside the flow's, say, 70% credible
+interval about 70% of the time. If the flow is *overconfident* its intervals
+are too narrow and the truth falls outside too often; if *underconfident*,
+the reverse. A second test, the **coverage curve**, plots this check at
+every confidence level at once. These tests are the heart of the project.
+
+**Bayes factor — comparing models.** To ask "does the data prefer the
+simpler LCDM model or the more flexible wCDM model?" we compute each model's
+*evidence* (the total probability it assigns to the observed data) and take
+the ratio. The log of that ratio is the **log Bayes factor**. A built-in
+"Occam penalty" makes a model pay for extra parameters it does not need. We
+compute the evidence with the `dynesty` nested-sampling package.
+
+---
 
 ## Quick start
 
@@ -21,164 +77,180 @@ cd cosmo-sbi-pantheon
 uv sync
 ```
 
-Download the Pantheon+ catalog and covariance (see `data/README.md`), then
+Download the Pantheon+ catalogue and covariance (see `data/README.md`), then
 run the numbered scripts in order:
 
 ```sh
-uv run python scripts/00_data_check.py        # load + Hubble diagram
-uv run python scripts/01_forward_model.py     # validate vectorized d_L
-uv run python scripts/02_mcmc_baseline.py     # emcee reference posteriors
-uv run python scripts/03_train_npe.py         # train NPE deep ensembles
-uv run python scripts/04_validate_npe.py      # SBC + coverage
-uv run python scripts/05_npe_vs_mcmc.py       # NPE vs MCMC comparison
-uv run python scripts/06_model_comparison.py  # Bayes factor + predictive
+uv run python scripts/00_data_check.py        # load data + draw the Hubble diagram
+uv run python scripts/01_forward_model.py     # check the fast distance calculation
+uv run python scripts/02_mcmc_baseline.py     # MCMC reference posteriors
+uv run python scripts/03_train_npe.py         # train the neural posterior (NPE)
+uv run python scripts/04_validate_npe.py      # SBC + coverage calibration tests
+uv run python scripts/05_npe_vs_mcmc.py       # compare NPE against MCMC
+uv run python scripts/06_model_comparison.py  # Bayes factor + predictive check
 ```
 
-`notebooks/walkthrough.ipynb` is the end-to-end narrative; it loads the
-result files and does not retrain.
+`notebooks/walkthrough.ipynb` tells the whole story end to end with the
+figures; it loads the saved results and does not retrain anything.
+
+---
 
 ## Findings
 
-**F1 — A vectorized forward model makes SBI tractable.** Replacing
-`scipy.quad` + `np.vectorize` with batched cumulative-trapezoid integration
-on a fixed z-grid reproduces the luminosity distance to a max relative
-error of **1.6×10⁻⁵ (LCDM) / 1.8×10⁻⁵ (wCDM)** against `scipy.quad`, while
-running **~100–300× faster** on a 32-cosmology batch
-(`results/01_forward_model_validation.png`). One subtlety mattered:
-Pantheon+'s lowest redshift (z ≈ 0.0012) falls in the first grid bin, so the
-default grid resolution was raised (1024 → 4096 points) to keep the
-low-z interpolation error below 10⁻⁴.
+Each finding points to the figure or file that backs it.
 
-**F2 — The MCMC reference posteriors are trustworthy.** emcee ensemble
-sampler on the full-covariance Gaussian likelihood; both models converge
-with well-defined integrated autocorrelation times, τ-based burn-in and
-thinning (`results/02_traces_*.png`, `02_corner_*.png`). These are the
-ground truth the NPE is judged against.
+**F1 — A fast forward model makes the neural approach possible.** Training a
+flow needs ~10⁴–10⁵ simulated Hubble diagrams. Computing each one the
+textbook way (`scipy.quad` numerical integration in a Python loop) is far
+too slow. Replacing it with a vectorized, batched integration reproduces the
+distance to a maximum relative error of **1.6×10⁻⁵** while running
+**~100–300× faster** (`results/01_forward_model_validation.png`).
 
-**F3 — The LCDM NPE is calibrated.** SBC (Talts et al. 2018) passes on all
-three parameters (KS p = 0.075 / 0.066 / 0.116); coverage curves track the
-diagonal (`results/04_sbc_lcdm.png`, `04_coverage_lcdm.png`,
-`04_calibration_summary_lcdm.png`). The amortized flow is a faithful
-posterior estimator for LCDM.
+**F2 — The MCMC reference is trustworthy.** Both models' MCMC chains are
+checked for convergence (well-defined autocorrelation time, burn-in
+discarded) before being used as the ground truth
+(`results/02_traces_*.png`, `02_corner_*.png`).
 
-**F4 — The wCDM NPE is *not* calibrated.** SBC fails on 3 of 4 parameters
-(`Omega_Lambda` biased, `Omega_m` and `w0` overconfident; only `H0` passes,
-p = 0.28). The 29-bin summary statistic is not a sufficient statistic for
-the 4-D posterior — adding the free `w0` overruns the information the
-summary carries, and the flow compensates with over-tight, shifted
-posteriors (`results/04_sbc_wcdm.png`, `04_calibration_summary_wcdm.png`).
-SBC caught this; a posterior-overlay plot alone would not have.
+**F3 — The LCDM neural posterior is calibrated.** SBC passes on all three
+parameters (the rank histograms are statistically flat, KS p-values
+0.075 / 0.066 / 0.116 — all above the 0.05 "fail" line) and the coverage
+curves track the ideal diagonal (`results/04_sbc_lcdm.png`,
+`04_coverage_lcdm.png`, `04_calibration_summary_lcdm.png`). For LCDM, the
+neural network's posterior can be trusted.
 
-**F5 — NPE and MCMC agree for LCDM, within the expected lossiness gap.**
-On the real Pantheon+ data the pooled NPE posterior matches the MCMC
-reference to within ~1.3σ of the NPE width on every parameter
-(`Omega_m` +0.065 / 1.28σ, `Omega_Lambda` +0.048 / 0.66σ, `H0` −0.27 / 0.86σ;
-`results/05_posterior_comparison_lcdm.png`). The residual offset is the
-legitimate consequence of NPE conditioning on a lossy 29-bin summary while
-MCMC conditions on the full 1701-point vector — `p(θ | summary)` is a
-genuinely broader, slightly shifted posterior than `p(θ | full data)`.
+**F4 — The wCDM neural posterior is *not* calibrated.** With the extra
+parameter `w0`, SBC fails on three of four parameters — the flow's
+posteriors come out too narrow (overconfident) and shifted. The 29-number
+summary the flow sees simply does not carry enough information to pin down a
+4-parameter posterior (`results/04_sbc_wcdm.png`,
+`04_calibration_summary_wcdm.png`). This is a genuine negative result,
+reported as such — and SBC is what caught it; the posterior plot alone
+looked fine.
 
-**F6 — Model comparison weakly favors LCDM.** Nested sampling (dynesty)
-gives log Z = 756.11 ± 0.20 (LCDM) and 755.51 ± 0.21 (wCDM), so
-**log BF = ln(Z_wCDM / Z_LCDM) = −0.61 ± 0.29**. On the Kass & Raftery
-(1995) scale this is "not worth more than a bare mention": the supernova
-data neither demands nor excludes a free dark-energy equation of state
-(`results/06_evidence_summary.txt`).
+**F5 — For LCDM, the neural posterior agrees with MCMC.** On the real
+Pantheon+ data the two methods agree to within ~1.3 standard deviations on
+every parameter (`results/05_posterior_comparison_lcdm.png`). The small
+remaining offset is expected: the flow sees a compressed 29-number summary
+of the data while MCMC sees all 1701 points, so the flow's posterior is
+legitimately a little broader — an information-loss effect, not an error.
+
+**F6 — The data weakly prefers the simpler model.** Nested sampling gives a
+log Bayes factor **ln(Z_wCDM / Z_LCDM) = −0.61 ± 0.29**. On the standard
+Kass & Raftery (1995) scale this is "not worth more than a bare mention":
+the supernova data neither demands nor rules out a free dark-energy
+equation of state (`results/06_evidence_summary.txt`).
+
+**F7 — The embedding network improves calibration — and the right test
+caught that.** The flow first passes the observation through a small
+"embedding" network. An earlier diagnostic (a parameter-recovery *slope*)
+suggested this network was unnecessary for the 29-number summary. But when
+the flow is retrained *without* it, SBC degrades sharply — LCDM drops from
+3/3 parameters passing to 1/3 (KS p-values fall to 0.006 / 0.036 / 0.052),
+the histograms developing clear overconfidence spikes
+(`results/04_sbc_lcdm.png` vs `04_sbc_lcdm_no_embedding.png`). The embedding
+stays. The lesson: the recovery-slope diagnostic measured the wrong thing;
+SBC measured calibration directly and gave the correct verdict.
+
+---
 
 ## Methodology
 
-**Forward model.** Vectorized luminosity distance `d_L(z)` for LCDM and
-wCDM. Curvature is left free, not fixed flat; the open/flat/closed cases are
-handled analytically (`sinh` / identity / `sin`). Cumulative-trapezoid
-integration on a fixed z-grid, batched over cosmologies, replaces a
-`scipy.quad` Python loop.
+**Forward model.** The luminosity distance `d_L(z)` is computed for LCDM and
+wCDM, vectorized over a batch of cosmologies. Spatial curvature is left free
+(not fixed to flat), with the open/flat/closed geometries handled
+analytically. A fixed-grid cumulative-trapezoid integration replaces the
+slow `scipy.quad` loop.
 
-**Likelihood and MCMC.** Multivariate Gaussian likelihood with the full
-Pantheon+ stat+sys covariance, evaluated through a cached Cholesky factor.
-The reference posterior is sampled with emcee's affine-invariant ensemble
-sampler; convergence is established via the integrated autocorrelation time.
+**Likelihood and MCMC.** The likelihood is a multivariate Gaussian using the
+*full* Pantheon+ statistical+systematic covariance matrix (not just the
+per-supernova error bars), entered through a cached Cholesky factor. The
+reference posterior is sampled with `emcee`; convergence is established via
+the integrated autocorrelation time.
 
-**NPE.** A masked autoregressive flow (`sbi`) trained single-round and
-amortized, as a deep ensemble of K = 5 flows. The 1701-dim observation is
-compressed to a 29-bin inverse-variance-weighted Hubble diagram before the
-flow; the flow conditions on the summary directly (no embedding network at
-this dimensionality).
+**Neural posterior estimation.** A masked autoregressive flow (via the `sbi`
+package), trained once and amortized, as an ensemble of K = 5 flows with
+different random seeds (the spread between them is an uncertainty estimate).
+The 1701-point observation is compressed to a 29-bin
+inverse-variance-weighted Hubble diagram before the flow; a small embedding
+network then processes that summary (see F7).
 
 **Calibration.** SBC rank histograms and empirical-coverage curves, with
-test truths drawn from the prior. These are treated as research outputs,
-not sanity checks.
+test parameter values drawn from the prior. These are treated as primary
+results, not sanity checks.
 
-**Model comparison.** Bayesian evidence `log Z` for each model via dynesty
-nested sampling on the analytic likelihood, combined into a Bayes factor.
+**Model comparison.** Bayesian evidence for each model via `dynesty` nested
+sampling on the analytic likelihood, combined into a Bayes factor.
+
+---
 
 ## What I learned
 
-**Shrinkage is not bias.** An early "oracle" recovery test drew test truths
-from the MCMC chain and saw posterior means regress toward the prior — and
-read that as a training bias. It is not: the posterior *mean* is a shrinkage
-estimator, and for a weakly-constrained parameter it correctly regresses
-toward the prior. Testing recovery on truths that are not prior-distributed
-builds that shrinkage straight into the metric. Drawing truths from the
-prior removed the confound and the apparent "+0.08 bias" vanished
-(`mean_bias` dropped to ~0.003).
+**Shrinkage is not bias.** An early test judged the flow by how well its
+posterior *mean* recovered known parameter values, using test values taken
+from the MCMC posterior. The means came out pulled toward the prior, which
+looked like a bug. It is not: a posterior mean is *supposed* to be pulled
+toward the prior when the data is weak (this is "shrinkage"), and testing on
+values that are themselves not prior-distributed bakes that pull into the
+metric. Drawing test values from the prior instead removed the illusion.
 
-**SBC is the right calibration test — recovery slope is not.** A
-posterior-mean-vs-truth slope below 1 measures *parameter identifiability*
-(how much the data constrains the parameter), not calibration. SBC, by
-construction, is insensitive to identifiability: it can pass cleanly even
-for a near-unconstrained parameter. Chasing the slope wasted effort; SBC
-gave the answer directly.
+**Test the right thing.** A parameter-recovery slope measures how strongly
+the data constrains a parameter — not whether the posterior's *width* is
+honest. SBC measures the width's honesty directly. Two project decisions
+(whether the flow was "biased", whether the embedding network helped) were
+initially read off the slope and were both wrong; SBC corrected both. F7 is
+the cleanest example: the slope said "drop the embedding", SBC said "keep
+it", and SBC was right.
 
-**Embedding networks are for high-dimensional inputs only.** A learned
-embedding net is the right move for a raw 1701-dim observation. For a
-29-dim summary it is a ReLU re-expansion that adds parameters and washes
-out the weak curvature signal — counterproductive. The fix was to make the
-embedding conditional on input dimensionality.
+**The summary statistic is a modelling choice.** Compressing the data into a
+29-number summary is not mere preprocessing — it sets a ceiling on what any
+flow can learn. That ceiling is high enough for the 3-parameter LCDM
+posterior and too low for the 4-parameter wCDM one. No amount of architecture
+tuning or extra training data fixes that; only a better summary would.
 
-**The summary is the real bottleneck.** Four interventions (raw input,
-binned summary, 5× simulation budget, removing the embedding) all left the
-LCDM/wCDM behaviour essentially unchanged, because none of them addressed
-the actual limit: whether the summary statistic is *sufficient*. It is good
-enough for the 3-D LCDM posterior and not good enough for the 4-D wCDM one.
-In SBI the choice of summary statistic is a first-class modelling decision,
-not preprocessing.
+**A good-looking fit does not certify a posterior.** The wCDM model fits the
+Hubble diagram fine to the eye, yet its posterior is miscalibrated.
+Calibration has to be measured on its own.
 
-**A good-looking fit does not certify a posterior.** The wCDM
-posterior-predictive Hubble-diagram fit looks fine; the wCDM posterior is
-still miscalibrated. Calibration has to be measured separately.
+---
 
 ## Limitations and caveats
 
-- **Diagonal approximation in the summary.** The 29-bin summary uses
-  inverse-variance weights from the *diagonal* of the covariance. The full
-  covariance is still used for the MCMC and nested-sampling likelihoods, but
-  the NPE's summary discards off-diagonal information.
-- **The wCDM NPE is not usable.** F4 is a negative result, reported as such.
-  A sufficient (or richer) summary, or conditioning on the full data with a
-  larger simulation budget, would be the next step.
-- **H0 is on the SH0ES scale.** The distance moduli are `MU_SH0ES`; the
-  absolute `H0` inherits the Cepheid calibration of the SH0ES ladder. The
-  posterior on `H0` is conditional on that calibration, not independent of it.
-- **No holdout evaluation.** NPE calibration is checked on simulated data;
-  the headline posterior is on the single real Pantheon+ observation. There
-  is no second real dataset to test out-of-distribution behaviour.
-- **Gaussian likelihood.** Outliers or non-Gaussian residuals are not
-  modelled. The simulator's noise model is exactly the assumed likelihood,
-  so the SBI and MCMC share that assumption.
-- **MCMC is fast here.** This problem has a tractable likelihood, so MCMC is
-  both available and correct — the amortization argument for SBI matters
-  more when MCMC is slow or impossible. The contribution here is the
-  validation methodology, demonstrated on a problem where the answer is
-  checkable.
+- **Diagonal approximation in the summary.** The 29-bin summary weights
+  supernovae by their individual error bars only; the full covariance is
+  kept for the MCMC and nested-sampling likelihoods, but the flow's summary
+  discards the cross-correlations.
+- **The wCDM neural posterior is not usable.** F4 is negative. A richer
+  summary, or conditioning on the full data with a larger simulation
+  budget, would be the next step.
+- **H0 is on the SH0ES distance scale.** The distance moduli inherit the
+  Cepheid calibration of the SH0ES distance ladder; the `H0` posterior is
+  conditional on that calibration.
+- **No held-out real data.** Calibration is tested on simulations; the
+  headline posterior is the single real Pantheon+ observation. There is no
+  second real dataset for an out-of-distribution check.
+- **Gaussian likelihood.** Outliers and non-Gaussian residuals are not
+  modelled, and the simulator's noise model is exactly the assumed
+  likelihood — so the NPE-vs-MCMC comparison cannot detect a misspecified
+  likelihood.
+- **MCMC is fast here.** Because this problem has a tractable likelihood,
+  MCMC is available and correct, so SBI's amortization advantage is not
+  itself the point — the contribution is the *validation methodology*,
+  demonstrated where the answer can be independently checked.
+
+---
 
 ## Repository layout
 
 See `CLAUDE.md` for the full module map and conventions.
-`docs/writeup.md` is the longer-form research note.
+`docs/writeup.md` is the longer-form research note;
+`notebooks/walkthrough.ipynb` is the guided tour.
 
 ## References
 
-See `CLAUDE.md` for the references list.
+See `CLAUDE.md` for the full reference list (Cranmer et al. 2020;
+Papamakarios et al. 2021; Talts et al. 2018; Hermans et al. 2021; Scolnic
+et al. 2022; Brout et al. 2022; Foreman-Mackey et al. 2013; Speagle 2020;
+Kass & Raftery 1995).
 
 ## License
 
